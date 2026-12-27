@@ -1,0 +1,15 @@
+# Python / Django
+__pycache__/
+*.py[cod]
+*.sqlite3
+.env
+backend/.env
+.venv/
+venv/
+
+# Node / Vite
+node_modules/
+dist/
+
+# Local test scripts with secrets
+backend/test_webhook.py
