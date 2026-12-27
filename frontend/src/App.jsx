@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspace } from "./context/WorkspaceContext.jsx";
 import { apiFetch, extractApiError } from "./api/client.js";
 import { formatSlaBadge } from "./utils/sla.js";
+import ConflictModal from "./components/ConflictModal.jsx";
 import LoginCard from "./components/LoginCard.jsx";
 import WorkspaceSwitcher from "./components/WorkspaceSwitcher.jsx";
 import NotificationBell from "./components/NotificationBell.jsx";
@@ -56,6 +57,10 @@ function normalizeNotification(item) {
     read,
     isAlert,
   };
+}
+
+function isAbortedResponse(res, signal) {
+  return Boolean(signal?.aborted || res?.aborted || res?.status === 499);
 }
 
 export default function App() {
@@ -115,6 +120,8 @@ export default function App() {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [chatSyncTick, setChatSyncTick] = useState(0);
   const syncChannelRef = useRef(null);
+  const incidentFetchControllerRef = useRef(null);
+  const detailFetchControllerRef = useRef(null);
 
   const role = (workspaceRole || user?.role || "").toUpperCase();
   const canAssign = role === "ADMIN";
@@ -134,6 +141,7 @@ export default function App() {
     setViewMode(nextView);
     setActionError("");
     if (nextView === "team" || nextView === "analytics") {
+      detailFetchControllerRef.current?.abort();
       setSelectedIncident(null);
       setDetailConflict(null);
     }
@@ -149,22 +157,24 @@ export default function App() {
     setNotifications((prev) => [normalized, ...prev].slice(0, 30));
   }
 
-  async function fetchNotifications(wsSlug = activeSlug) {
+  const fetchNotifications = useCallback(async (wsSlug = activeSlug, signal) => {
     if (!wsSlug) {
       setNotifications([]);
       return;
     }
     try {
-      const { ok, data } = await apiFetch(
-        `/workspaces/${encodeURIComponent(wsSlug)}/notifications/`
+      const res = await apiFetch(
+        `/workspaces/${encodeURIComponent(wsSlug)}/notifications/`,
+        signal ? { signal } : {}
       );
-      if (ok && Array.isArray(data)) {
-        setNotifications(data.map(normalizeNotification));
+      if (isAbortedResponse(res, signal)) return;
+      if (res.ok && Array.isArray(res.data)) {
+        setNotifications(res.data.map(normalizeNotification));
       }
     } catch {
       // Ignore transient network errors during polling
     }
-  }
+  }, [activeSlug]);
 
   async function handleMarkAllNotificationsRead() {
     setNotifications((prev) =>
@@ -178,18 +188,18 @@ export default function App() {
     );
   }
 
-  function recordSyncTime(ts = Date.now(), wsSlug = activeSlug) {
+  const recordSyncTime = useCallback((ts = Date.now(), wsSlug = activeSlug) => {
     setLastSyncedAt(ts);
     writeStoredSyncTime(wsSlug, ts);
-  }
+  }, [activeSlug]);
 
-  function broadcastWorkspaceSync(wsSlug = activeSlug) {
+  const broadcastWorkspaceSync = useCallback((wsSlug = activeSlug) => {
     if (!wsSlug) return;
     syncChannelRef.current?.postMessage({
       workspaceSlug: wsSlug,
       ts: Date.now(),
     });
-  }
+  }, [activeSlug]);
 
   async function refreshCsrfToken() {
     const { ok, data } = await apiFetch("/auth/csrf/");
@@ -198,15 +208,19 @@ export default function App() {
     }
   }
 
-  async function fetchUsers(wsSlug = activeSlug) {
+  const fetchUsers = useCallback(async (wsSlug = activeSlug, signal) => {
     try {
       const query = wsSlug ? `?workspace=${encodeURIComponent(wsSlug)}` : "";
-      const { ok, data } = await apiFetch(`/users/${query}`);
-      setUsersList(ok && Array.isArray(data) ? data : []);
+      const res = await apiFetch(
+        `/users/${query}`,
+        signal ? { signal } : {}
+      );
+      if (isAbortedResponse(res, signal)) return;
+      setUsersList(res.ok && Array.isArray(res.data) ? res.data : []);
     } catch {
-      setUsersList([]);
+      if (!signal?.aborted) setUsersList([]);
     }
-  }
+  }, [activeSlug]);
 
   async function fetchCurrentUser() {
     setCheckingAuth(true);
@@ -230,79 +244,113 @@ export default function App() {
     }
   }
 
-  async function fetchIncidents(wsSlug = activeSlug, { silent = false } = {}) {
-    if (!silent) setLoadingIncidents(true);
-    try {
-      const params = new URLSearchParams();
-      if (wsSlug) params.append("workspace", wsSlug);
-      if (statusFilter) params.append("status", statusFilter);
-      if (severityFilter) params.append("severity", severityFilter);
-      if (breachedOnly) params.append("breached", "true");
+  const fetchIncidents = useCallback(
+    async (wsSlug = activeSlug, { silent = false, signal } = {}) => {
+      if (!silent) setLoadingIncidents(true);
+      try {
+        const params = new URLSearchParams();
+        if (wsSlug) params.append("workspace", wsSlug);
+        if (statusFilter) params.append("status", statusFilter);
+        if (severityFilter) params.append("severity", severityFilter);
+        if (breachedOnly) params.append("breached", "true");
 
-      const query = params.toString() ? `?${params.toString()}` : "";
-      const { ok, status, data } = await apiFetch(`/incidents/${query}`);
+        const query = params.toString() ? `?${params.toString()}` : "";
+        const res = await apiFetch(
+          `/incidents/${query}`,
+          signal ? { signal } : {}
+        );
 
-      if (ok) {
-        setIncidents(Array.isArray(data) ? data : []);
-        recordSyncTime(Date.now(), wsSlug);
-      } else if (!silent && (status === 403 || status === 404)) {
-        setIncidents([]);
-        setActionError("Access denied for this workspace.");
-      } else if (!silent) {
-        setIncidents([]);
+        if (isAbortedResponse(res, signal)) return;
+
+        if (res.ok) {
+          setIncidents(Array.isArray(res.data) ? res.data : []);
+          recordSyncTime(Date.now(), wsSlug);
+        } else if (!silent && (res.status === 403 || res.status === 404)) {
+          setIncidents([]);
+          setActionError("Access denied for this workspace.");
+        } else if (!silent) {
+          setIncidents([]);
+        }
+      } finally {
+        if (!silent && !signal?.aborted) setLoadingIncidents(false);
       }
-    } finally {
-      if (!silent) setLoadingIncidents(false);
-    }
-  }
+    },
+    [activeSlug, statusFilter, severityFilter, breachedOnly, recordSyncTime]
+  );
 
-  async function openIncidentDetails(incident, shouldScroll = false) {
-    if (!incident?.id) return;
-    setSelectedIncident(incident);
-    setDetailConflict(null);
-    setLoadingDetails(true);
-    setActionError("");
+  const openIncidentDetails = useCallback(
+    async (incident, shouldScroll = false) => {
+      if (!incident?.id) return;
+      detailFetchControllerRef.current?.abort();
+      const controller = new AbortController();
+      detailFetchControllerRef.current = controller;
 
-    if (shouldScroll) {
-      setTimeout(() => {
-        document
-          .getElementById("incident-detail-panel")
-          ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }, 50);
-    }
+      setSelectedIncident(incident);
+      setDetailConflict(null);
+      setLoadingDetails(true);
+      setActionError("");
 
-    try {
-      const [detailRes, commentsRes, logsRes] = await Promise.all([
-        apiFetch(`/incidents/${incident.id}/`),
-        apiFetch(`/incidents/${incident.id}/comments/`),
-        apiFetch(`/incidents/${incident.id}/audit-logs/`),
-      ]);
-
-      if (
-        detailRes.status === 403 ||
-        commentsRes.status === 403 ||
-        logsRes.status === 403
-      ) {
-        setComments([]);
-        setAuditLogs([]);
-        setActionError("You are not allowed to view details for this incident.");
-        return;
+      if (shouldScroll) {
+        setTimeout(() => {
+          document
+            .getElementById("incident-detail-panel")
+            ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }, 50);
       }
 
-      if (detailRes.ok && detailRes.data) {
-        setSelectedIncident(detailRes.data);
-      }
+      try {
+        const [detailRes, commentsRes, logsRes] = await Promise.all([
+          apiFetch(`/incidents/${incident.id}/`, { signal: controller.signal }),
+          apiFetch(`/incidents/${incident.id}/comments/`, {
+            signal: controller.signal,
+          }),
+          apiFetch(`/incidents/${incident.id}/audit-logs/`, {
+            signal: controller.signal,
+          }),
+        ]);
 
-      setComments(
-        commentsRes.ok && Array.isArray(commentsRes.data) ? commentsRes.data : []
-      );
-      setAuditLogs(
-        logsRes.ok && Array.isArray(logsRes.data) ? logsRes.data : []
-      );
-    } finally {
-      setLoadingDetails(false);
-    }
-  }
+        if (
+          controller.signal.aborted ||
+          [detailRes, commentsRes, logsRes].some((r) =>
+            isAbortedResponse(r, controller.signal)
+          )
+        ) {
+          return;
+        }
+
+        if (
+          detailRes.status === 403 ||
+          commentsRes.status === 403 ||
+          logsRes.status === 403
+        ) {
+          setComments([]);
+          setAuditLogs([]);
+          setActionError(
+            "You are not allowed to view details for this incident."
+          );
+          return;
+        }
+
+        if (detailRes.ok && detailRes.data) {
+          setSelectedIncident(detailRes.data);
+        }
+
+        setComments(
+          commentsRes.ok && Array.isArray(commentsRes.data)
+            ? commentsRes.data
+            : []
+        );
+        setAuditLogs(
+          logsRes.ok && Array.isArray(logsRes.data) ? logsRes.data : []
+        );
+      } finally {
+        if (detailFetchControllerRef.current === controller) {
+          setLoadingDetails(false);
+        }
+      }
+    },
+    []
+  );
 
   function handleOpenIncidentById(id) {
     const found = incidents.find((item) => item.id === id);
@@ -317,38 +365,60 @@ export default function App() {
 
   useEffect(() => {
     fetchCurrentUser();
+    return () => {
+      incidentFetchControllerRef.current?.abort();
+      detailFetchControllerRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
     function onKeyDown(e) {
       if (e.key === "Escape") {
         if (showCreateModal) setShowCreateModal(false);
+        else if (detailConflict) setDetailConflict(null);
         else if (selectedIncident) {
+          detailFetchControllerRef.current?.abort();
           setSelectedIncident(null);
-          setDetailConflict(null);
         }
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showCreateModal, selectedIncident]);
+  }, [showCreateModal, detailConflict, selectedIncident]);
 
   useEffect(() => {
     setLastSyncedAt(readStoredSyncTime(activeSlug));
     if (!user) return;
 
+    incidentFetchControllerRef.current?.abort();
+    detailFetchControllerRef.current?.abort();
+    const controller = new AbortController();
+    incidentFetchControllerRef.current = controller;
+
     setSelectedIncident(null);
     setDetailConflict(null);
     setActionError("");
-    fetchIncidents(activeSlug);
-    fetchNotifications(activeSlug);
+    fetchIncidents(activeSlug, { signal: controller.signal });
+    fetchNotifications(activeSlug, controller.signal);
 
     if (role === "ADMIN") {
-      fetchUsers(activeSlug);
+      fetchUsers(activeSlug, controller.signal);
     } else {
       setUsersList([]);
     }
-  }, [user, activeSlug, role, statusFilter, severityFilter, breachedOnly]);
+
+    return () => controller.abort();
+  }, [
+    user,
+    activeSlug,
+    role,
+    statusFilter,
+    severityFilter,
+    breachedOnly,
+    fetchIncidents,
+    fetchNotifications,
+    fetchUsers,
+  ]);
 
   // Smart polling for multi-device live sync
   useEffect(() => {
@@ -360,6 +430,7 @@ export default function App() {
         updatingId ||
         commentText.trim() ||
         showCreateModal ||
+        detailConflict ||
         viewMode === "team" ||
         viewMode === "analytics"
       ) {
@@ -382,7 +453,10 @@ export default function App() {
     updatingId,
     commentText,
     showCreateModal,
+    detailConflict,
     viewMode,
+    fetchIncidents,
+    fetchNotifications,
   ]);
 
   // Cross-tab BroadcastChannel + focus/visibility instant sync + 1s age ticker
@@ -409,7 +483,8 @@ export default function App() {
         !document.hidden &&
         !updatingId &&
         !commentText.trim() &&
-        !showCreateModal
+        !showCreateModal &&
+        !detailConflict
       ) {
         fetchIncidents(activeSlug, { silent: true });
         fetchNotifications(activeSlug);
@@ -439,6 +514,9 @@ export default function App() {
     updatingId,
     commentText,
     showCreateModal,
+    detailConflict,
+    fetchIncidents,
+    fetchNotifications,
   ]);
 
   function clearFilters() {
@@ -479,6 +557,8 @@ export default function App() {
   }
 
   async function handleLogout() {
+    incidentFetchControllerRef.current?.abort();
+    detailFetchControllerRef.current?.abort();
     await apiFetch("/auth/logout/", { method: "POST" }, csrfToken);
     setUser(null);
     setViewMode("kanban");
@@ -549,61 +629,82 @@ export default function App() {
     }
   }
 
-  async function handlePatchIncident(id, payload) {
-    setActionError("");
-    setUpdatingId(id);
+  const handlePatchIncident = useCallback(
+    async (id, payload) => {
+      setActionError("");
+      setUpdatingId(id);
 
-    try {
-      const { ok, status: httpStatus, data } = await apiFetch(
-        `/incidents/${id}/`,
-        {
-          method: "PATCH",
-          body: JSON.stringify(payload),
-        },
-        csrfToken
-      );
-
-      if (httpStatus === 409) {
-        setDetailConflict(data);
-        return { conflict: true, data };
-      }
-
-      if (ok) {
-        setDetailConflict(null);
-        setIncidents((prev) =>
-          prev.map((item) => (item.id === id ? data : item))
+      try {
+        const { ok, status: httpStatus, data } = await apiFetch(
+          `/incidents/${id}/`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          },
+          csrfToken
         );
-        recordSyncTime(Date.now(), activeSlug);
-        broadcastWorkspaceSync(activeSlug);
 
-        if (selectedIncident && selectedIncident.id === id) {
-          await openIncidentDetails(data, false);
+        if (httpStatus === 409) {
+          const conflictPayload = {
+            ...(data || {}),
+            draftPayload: payload,
+          };
+          setDetailConflict(conflictPayload);
+          return { conflict: true, data: conflictPayload };
         }
+
+        if (ok) {
+          setDetailConflict(null);
+          setIncidents((prev) =>
+            prev.map((item) => (item.id === id ? data : item))
+          );
+          recordSyncTime(Date.now(), activeSlug);
+          broadcastWorkspaceSync(activeSlug);
+
+          if (selectedIncident && selectedIncident.id === id) {
+            await openIncidentDetails(data, false);
+          }
+          return { conflict: false, data };
+        }
+
+        setActionError(extractApiError(data, "Failed to update incident."));
+        await fetchIncidents(activeSlug);
         return { conflict: false, data };
+      } finally {
+        setUpdatingId(null);
+      }
+    },
+    [
+      csrfToken,
+      activeSlug,
+      selectedIncident,
+      recordSyncTime,
+      broadcastWorkspaceSync,
+      openIncidentDetails,
+      fetchIncidents,
+    ]
+  );
+
+  const handleReloadLatestIncident = useCallback(
+    async (incidentId, latestFromConflict) => {
+      const targetId = incidentId ?? latestFromConflict?.id;
+      setDetailConflict(null);
+      const target = latestFromConflict || { id: targetId };
+
+      if (latestFromConflict && targetId) {
+        setSelectedIncident(latestFromConflict);
+        setIncidents((prev) =>
+          prev.map((item) => (item.id === targetId ? latestFromConflict : item))
+        );
       }
 
-      setActionError(extractApiError(data, "Failed to update incident."));
-      await fetchIncidents(activeSlug);
-      return { conflict: false, data };
-    } finally {
-      setUpdatingId(null);
-    }
-  }
-
-  async function handleReloadLatestIncident(incidentId, latestFromConflict) {
-    setDetailConflict(null);
-    const target = latestFromConflict || { id: incidentId };
-
-    if (latestFromConflict) {
-      setSelectedIncident(latestFromConflict);
-      setIncidents((prev) =>
-        prev.map((item) => (item.id === incidentId ? latestFromConflict : item))
-      );
-    }
-
-    await openIncidentDetails(target, false);
-    await fetchIncidents(activeSlug, { silent: true });
-  }
+      if (target?.id) {
+        await openIncidentDetails(target, false);
+      }
+      await fetchIncidents(activeSlug, { silent: true });
+    },
+    [activeSlug, openIncidentDetails, fetchIncidents]
+  );
 
   async function handleDeleteIncident(incident) {
     if (!incident) return;
@@ -626,6 +727,7 @@ export default function App() {
       if (ok) {
         setIncidents((prev) => prev.filter((item) => item.id !== incident.id));
         if (selectedIncident?.id === incident.id) {
+          detailFetchControllerRef.current?.abort();
           setSelectedIncident(null);
           setDetailConflict(null);
           setComments([]);
@@ -996,12 +1098,26 @@ export default function App() {
             onSaveEdit={handlePatchIncident}
             onDelete={handleDeleteIncident}
             onClose={() => {
+              detailFetchControllerRef.current?.abort();
               setSelectedIncident(null);
               setDetailConflict(null);
             }}
           />
         )}
       </div>
+
+      <ConflictModal
+        conflict={detailConflict}
+        updating={Boolean(updatingId)}
+        onKeepEditing={() => setDetailConflict(null)}
+        onReloadLatest={(latest) =>
+          handleReloadLatestIncident(
+            latest?.id ?? detailConflict?.latest?.id ?? selectedIncident?.id,
+            latest
+          )
+        }
+        onRetryOnLatestVersion={handlePatchIncident}
+      />
 
       {showCreateModal && (
         <div
