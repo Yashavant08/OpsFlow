@@ -78,6 +78,7 @@ INSTALLED_APPS = [
     "corsheaders",
     "rest_framework",
     "incidents",
+    "notifications",
 ]
 
 AUTH_USER_MODEL = "incidents.User"
