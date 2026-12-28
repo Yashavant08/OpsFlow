@@ -93,6 +93,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [severityFilter, setSeverityFilter] = useState("");
+  const [teamFilter, setTeamFilter] = useState("");
   const [breachedOnly, setBreachedOnly] = useState(false);
 
   const [title, setTitle] = useState("");
@@ -157,24 +158,27 @@ export default function App() {
     setNotifications((prev) => [normalized, ...prev].slice(0, 30));
   }
 
-  const fetchNotifications = useCallback(async (wsSlug = activeSlug, signal) => {
-    if (!wsSlug) {
-      setNotifications([]);
-      return;
-    }
-    try {
-      const res = await apiFetch(
-        `/workspaces/${encodeURIComponent(wsSlug)}/notifications/`,
-        signal ? { signal } : {}
-      );
-      if (isAbortedResponse(res, signal)) return;
-      if (res.ok && Array.isArray(res.data)) {
-        setNotifications(res.data.map(normalizeNotification));
+  const fetchNotifications = useCallback(
+    async (wsSlug = activeSlug, signal) => {
+      if (!wsSlug) {
+        setNotifications([]);
+        return;
       }
-    } catch {
-      // Ignore transient network errors during polling
-    }
-  }, [activeSlug]);
+      try {
+        const res = await apiFetch(
+          `/workspaces/${encodeURIComponent(wsSlug)}/notifications/`,
+          signal ? { signal } : {}
+        );
+        if (isAbortedResponse(res, signal)) return;
+        if (res.ok && Array.isArray(res.data)) {
+          setNotifications(res.data.map(normalizeNotification));
+        }
+      } catch {
+        // Ignore transient network errors during polling
+      }
+    },
+    [activeSlug]
+  );
 
   async function handleMarkAllNotificationsRead() {
     setNotifications((prev) =>
@@ -188,18 +192,24 @@ export default function App() {
     );
   }
 
-  const recordSyncTime = useCallback((ts = Date.now(), wsSlug = activeSlug) => {
-    setLastSyncedAt(ts);
-    writeStoredSyncTime(wsSlug, ts);
-  }, [activeSlug]);
+  const recordSyncTime = useCallback(
+    (ts = Date.now(), wsSlug = activeSlug) => {
+      setLastSyncedAt(ts);
+      writeStoredSyncTime(wsSlug, ts);
+    },
+    [activeSlug]
+  );
 
-  const broadcastWorkspaceSync = useCallback((wsSlug = activeSlug) => {
-    if (!wsSlug) return;
-    syncChannelRef.current?.postMessage({
-      workspaceSlug: wsSlug,
-      ts: Date.now(),
-    });
-  }, [activeSlug]);
+  const broadcastWorkspaceSync = useCallback(
+    (wsSlug = activeSlug) => {
+      if (!wsSlug) return;
+      syncChannelRef.current?.postMessage({
+        workspaceSlug: wsSlug,
+        ts: Date.now(),
+      });
+    },
+    [activeSlug]
+  );
 
   async function refreshCsrfToken() {
     const { ok, data } = await apiFetch("/auth/csrf/");
@@ -208,19 +218,22 @@ export default function App() {
     }
   }
 
-  const fetchUsers = useCallback(async (wsSlug = activeSlug, signal) => {
-    try {
-      const query = wsSlug ? `?workspace=${encodeURIComponent(wsSlug)}` : "";
-      const res = await apiFetch(
-        `/users/${query}`,
-        signal ? { signal } : {}
-      );
-      if (isAbortedResponse(res, signal)) return;
-      setUsersList(res.ok && Array.isArray(res.data) ? res.data : []);
-    } catch {
-      if (!signal?.aborted) setUsersList([]);
-    }
-  }, [activeSlug]);
+  const fetchUsers = useCallback(
+    async (wsSlug = activeSlug, signal) => {
+      try {
+        const query = wsSlug ? `?workspace=${encodeURIComponent(wsSlug)}` : "";
+        const res = await apiFetch(
+          `/users/${query}`,
+          signal ? { signal } : {}
+        );
+        if (isAbortedResponse(res, signal)) return;
+        setUsersList(res.ok && Array.isArray(res.data) ? res.data : []);
+      } catch {
+        if (!signal?.aborted) setUsersList([]);
+      }
+    },
+    [activeSlug]
+  );
 
   async function fetchCurrentUser() {
     setCheckingAuth(true);
@@ -523,6 +536,7 @@ export default function App() {
     setSearchQuery("");
     setStatusFilter("");
     setSeverityFilter("");
+    setTeamFilter("");
     setBreachedOnly(false);
   }
 
@@ -647,6 +661,7 @@ export default function App() {
         if (httpStatus === 409) {
           const conflictPayload = {
             ...(data || {}),
+            incidentId: id,
             draftPayload: payload,
           };
           setDetailConflict(conflictPayload);
@@ -768,18 +783,25 @@ export default function App() {
   }
 
   const filteredIncidents = useMemo(() => {
-    if (!searchQuery.trim()) return incidents;
-    const q = searchQuery.toLowerCase();
-    return incidents.filter(
-      (item) =>
+    const q = searchQuery.trim().toLowerCase();
+    return incidents.filter((item) => {
+      if (teamFilter && (item.category || "").toUpperCase() !== teamFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const assigneeName =
+        item.assignee?.username || item.assignee_username || "";
+      return (
         String(item.id).includes(q) ||
         (item.issue_key || "").toLowerCase().includes(q) ||
         (item.title || "").toLowerCase().includes(q) ||
         (item.description || "").toLowerCase().includes(q) ||
         (item.category || "").toLowerCase().includes(q) ||
-        (item.issue_type || "").toLowerCase().includes(q)
-    );
-  }, [incidents, searchQuery]);
+        (item.issue_type || "").toLowerCase().includes(q) ||
+        assigneeName.toLowerCase().includes(q)
+      );
+    });
+  }, [incidents, searchQuery, teamFilter]);
 
   if (checkingAuth) {
     return <div style={{ padding: 24 }}>Checking session...</div>;
@@ -921,11 +943,22 @@ export default function App() {
             <div className="filters-bar">
               <input
                 type="text"
-                placeholder="Search ID, key, title, description..."
+                placeholder="Search ID, key, title, assignee..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 style={{ minWidth: 220 }}
               />
+
+              <select
+                value={teamFilter}
+                onChange={(e) => setTeamFilter(e.target.value)}
+              >
+                <option value="">All Teams</option>
+                <option value="SOFTWARE">Backend / Frontend (SOFTWARE)</option>
+                <option value="NETWORK">SRE / Infra (NETWORK)</option>
+                <option value="SECURITY">Security</option>
+                <option value="HARDWARE">Hardware / Ops</option>
+              </select>
 
               <select
                 value={statusFilter}
@@ -967,7 +1000,11 @@ export default function App() {
                 Refresh
               </button>
 
-              {(searchQuery || statusFilter || severityFilter || breachedOnly) && (
+              {(searchQuery ||
+                statusFilter ||
+                severityFilter ||
+                teamFilter ||
+                breachedOnly) && (
                 <button
                   type="button"
                   className="btn-secondary"
