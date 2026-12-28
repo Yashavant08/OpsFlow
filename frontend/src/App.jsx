@@ -1118,6 +1118,7 @@ export default function App() {
             incident={selectedIncident}
             incidents={incidents}
             csrfToken={csrfToken}
+            currentUsername={user.username}
             comments={comments}
             auditLogs={auditLogs}
             commentText={commentText}

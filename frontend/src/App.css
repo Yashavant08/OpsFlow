@@ -536,3 +536,13 @@ tr:hover td {
     grid-template-columns: 1fr;
   }
 }
+
+.presence-banner {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #e0f2fe;
+}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiFetch, extractApiError } from "../api/client.js";
 import { formatSlaBadge } from "../utils/sla";
+import { useIncidentPresence } from "../hooks/useIncidentPresence";
 
 const ISSUE_TYPE_LABELS = {
   INCIDENT: "Incident",
@@ -13,6 +14,7 @@ export default function IncidentDetailPanel({
   incident,
   incidents = [],
   csrfToken = "",
+  currentUsername = "",
   loadingDetails,
   comments,
   auditLogs,
@@ -53,6 +55,15 @@ export default function IncidentDetailPanel({
   const [linkRelation, setLinkRelation] = useState("BLOCKS");
   const [linkError, setLinkError] = useState("");
   const [savingLink, setSavingLink] = useState(false);
+
+  const viewers = useIncidentPresence(
+    incident?.id,
+    isEditing,
+    Boolean(incident?.id),
+    csrfToken
+  );
+  const others = viewers.filter((v) => v.username !== currentUsername);
+  const editors = others.filter((v) => v.mode === "editing");
 
   function syncDraftFromIncident(item) {
     if (!item) return;
@@ -219,6 +230,23 @@ export default function IncidentDetailPanel({
           </button>
         </div>
       </div>
+
+      {others.length > 0 && (
+        <div className="presence-banner" role="status">
+          {editors.length > 0 ? (
+            <span>
+              <strong>{editors.map((e) => e.username).join(", ")}</strong>{" "}
+              {editors.length === 1 ? "is" : "are"} editing right now — save
+              conflict possible.
+            </span>
+          ) : (
+            <span>
+              Also viewing:{" "}
+              <strong>{others.map((v) => v.username).join(", ")}</strong>
+            </span>
+          )}
+        </div>
+      )}
 
       {conflict && (
         <div
